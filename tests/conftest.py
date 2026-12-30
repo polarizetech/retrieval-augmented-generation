@@ -17,8 +17,13 @@ import pytest
 from paper_fetch import Library, MemoryStore, NotFound, OpenAlex
 from paper_fetch.passages import PassageIndex
 
+from research_pipeline import config as pipeline_config
 from research_pipeline.papers import PapersError, Passage
 from research_pipeline.schema import Evidence
+
+# Importing the MCP server or running the CLI loads this machine's config/rag.env;
+# tests must not see it.
+pipeline_config.load_env = lambda *_: None
 
 # A synthetic paper. The topic is deliberately ordinary; what matters is the structure: a result
 # paragraph, a null-result paragraph, and a reference list that must not be indexed.
