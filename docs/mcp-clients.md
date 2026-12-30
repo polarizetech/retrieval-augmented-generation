@@ -243,8 +243,10 @@ The bridge passes tool names, schemas and instructions through unchanged, so cli
 tools. It authenticates with the local token in `config/.mcp-token`. A gateway with OAuth (with
 `MCP_PUBLIC_URL` set) also accepts that token, but only on requests addressed to `127.0.0.1` or
 `localhost` that Tailscale Funnel has not marked; through the public URL the token is refused. A call
-made while the gateway restarts fails on its own, and the next one works. If the gateway is not
-running when a session starts, the bridge waits about 30 seconds and then reports how to start it.
+made while the gateway restarts fails on its own, and the next one works. If the token has been
+replaced, the bridge rereads the token file and retries the call, so open sessions keep working. If
+the gateway is not running when a session starts, the bridge waits about 30 seconds and then reports
+how to start it.
 
 ## The full pipeline
 

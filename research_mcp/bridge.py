@@ -12,7 +12,8 @@ clients see exactly what a stdio gateway would show. The bridge authenticates wi
 
 The gateway serves stateless JSON responses, so each request is one plain POST. That keeps the
 bridge alive across a gateway restart: a call made while it is down fails on its own, and the
-next one works.
+next one works. When the token has been replaced the gateway answers 404; the bridge then rereads
+the token file and retries once.
 """
 
 from __future__ import annotations
@@ -61,8 +62,17 @@ class GatewayError(RuntimeError):
 
 
 class Upstream:
-    def __init__(self, url: str, token: str, http: httpx.AsyncClient | None = None):
+    def __init__(
+        self,
+        url: str,
+        token: str,
+        http: httpx.AsyncClient | None = None,
+        token_file: Path | None = None,
+    ):
         self.url = url
+        self.token = token
+        self.token_file = token_file
+        self.retired: list[str] = []
         self.http = http or httpx.AsyncClient(timeout=httpx.Timeout(CALL_SECONDS, connect=10.0))
         self.headers = {
             "Authorization": f"Bearer {token}",
@@ -73,22 +83,55 @@ class Upstream:
         }
         self.ids = itertools.count(1)
 
-    async def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        body = {"jsonrpc": "2.0", "id": next(self.ids), "method": method, "params": params or {}}
+    @property
+    def place(self) -> str:
+        parts = urllib.parse.urlsplit(self.url)
+        return f"{parts.scheme}://{parts.netloc}"
+
+    def _hide(self, text: str) -> str:
+        for token in (self.token, *self.retired):
+            if token:
+                text = text.replace(token, "<token>")
+        return text
+
+    def _reload_token(self, sent: str) -> bool:
+        """Whether a token other than `sent` is now in use, rereading the token file if needed."""
+        if self.token == sent and self.token_file:
+            try:
+                value = self.token_file.read_text().strip()
+            except OSError:
+                return False
+            if value and value != sent:
+                self.retired.append(sent)
+                if sent:
+                    self.url = self.url.replace(sent, value)
+                self.token = value
+                self.headers["Authorization"] = f"Bearer {value}"
+        return self.token != sent
+
+    async def _post(self, body: dict[str, Any]) -> httpx.Response:
         try:
-            reply = await self.http.post(self.url, json=body, headers=self.headers)
+            return await self.http.post(self.url, json=body, headers=self.headers)
         except httpx.HTTPError as exc:
             raise GatewayError(
-                f"the shared gateway at {self.url} is not reachable ({exc})"
+                f"the shared gateway at {self.place} is not reachable ({self._hide(str(exc))})"
             ) from exc
+
+    async def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        body = {"jsonrpc": "2.0", "id": next(self.ids), "method": method, "params": params or {}}
+        sent = self.token
+        reply = await self._post(body)
+        if reply.status_code == httpx.codes.NOT_FOUND and self._reload_token(sent):
+            reply = await self._post(body)
         if reply.status_code != 200:
             raise GatewayError(
-                f"the shared gateway at {self.url} answered HTTP {reply.status_code}: "
-                f"{reply.text[:200]}"
+                f"the shared gateway at {self.place} answered HTTP {reply.status_code}: "
+                f"{self._hide(reply.text)[:200]}"
             )
         data = reply.json()
         if "error" in data:
-            raise GatewayError(f"{method}: {data['error'].get('message', data['error'])}")
+            message = self._hide(str(data["error"].get("message", data["error"])))
+            raise GatewayError(f"{method}: {message}")
         return data["result"]
 
     async def initialize(self) -> dict[str, Any]:
@@ -145,17 +188,17 @@ def build(upstream: Upstream, info: dict[str, Any]) -> Server[Any, Any]:
     return server
 
 
-async def serve(url: str, token: str) -> None:
-    upstream = Upstream(url, token)
+async def serve(url: str, token: str, token_file: Path | None = None) -> None:
+    upstream = Upstream(url, token, token_file=token_file)
     server = build(upstream, await upstream.initialize())
-    _log(f"connected to {url}")
+    _log(f"connected to {upstream.place}")
     async with stdio_server() as (stdin, stdout):
         await server.run(stdin, stdout, server.create_initialization_options())
 
 
-def run(url: str, token: str) -> int:
+def run(url: str, token: str, token_file: Path | None = None) -> int:
     try:
-        asyncio.run(serve(url, token))
+        asyncio.run(serve(url, token, token_file))
     except GatewayError as exc:
         _log(str(exc))
         return 1
