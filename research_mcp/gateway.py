@@ -1357,7 +1357,7 @@ def main() -> int:
     if args.connect:
         from research_mcp import bridge
 
-        return bridge.run(args.connect, _token(token_file))
+        return bridge.run(args.connect, _token(token_file), token_file)
     if not config_path.exists():
         parser.error(f"missing gateway config: {config_path}")
     server, federation = build_server(config_path, args.host, args.port, token_file, args.http)
